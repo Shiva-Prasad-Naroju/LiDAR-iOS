@@ -2,11 +2,11 @@
 //  ReadyToScanView.swift
 //  SiteSureLabsScanner
 //
-//  Pre-scan confirmation screen: chosen location, a live device-capability
-//  check, and the primary action.
+//  Pre-scan confirmation: shows the chosen location, a live device-capability
+//  check, and the primary action that enters scanning.
 //
 //  Milestone 7: when the device is supported (button enabled) AND camera
-//  permission is granted, tapping "Start LiDAR Scan" now navigates to
+//  permission is granted, tapping "Start LiDAR Scan" navigates to
 //  ScanningView. A denied permission still shows the Settings explanation.
 //
 
