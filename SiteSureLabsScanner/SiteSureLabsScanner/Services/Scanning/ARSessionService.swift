@@ -10,10 +10,10 @@
 //  the configuration, driving run/pause, and tracking state. This keeps exactly
 //  one session and keeps all ARKit configuration logic in one place.
 //
-//  Milestone 9 enabled LiDAR scene reconstruction (mesh generation) when the
-//  device supports it. Milestone 10 CONSUMES the resulting ARMeshAnchors — but
-//  only by counting them. It does NOT read geometry (vertices/faces/normals),
-//  visualize, export, or persist anything.
+//  It observes the resulting ARMeshAnchors only as statistics (counting), and
+//  hands the current anchors out at finish time via `currentMeshAnchors()` so
+//  MeshExportService can extract their geometry. This service itself never
+//  reads geometry and contains no export logic.
 //
 
 import ARKit
@@ -77,6 +77,13 @@ final class ARSessionService {
     /// Pauses the session and releases the camera.
     func stop() {
         session?.pause()
+    }
+
+    /// The mesh anchors currently tracked by the session, read from the live
+    /// frame. Call BEFORE `stop()` — after pausing, a current frame is not
+    /// guaranteed to exist.
+    func currentMeshAnchors() -> [ARMeshAnchor] {
+        session?.currentFrame?.anchors.compactMap { $0 as? ARMeshAnchor } ?? []
     }
 
     private func markRunning() {

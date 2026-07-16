@@ -6,15 +6,15 @@
 //  own folder under Documents:
 //
 //      Documents/Scans/<uuid>/metadata.json
+//      Documents/Scans/<uuid>/mesh.obj        (when a mesh was exported)
 //
 //  Documents is used because scans are the user's primary work product (they
-//  must persist and be backed up). The folder-per-scan layout keeps the door
-//  open for mesh export: a `mesh.usdz` can later be written beside metadata.json
-//  with no change to callers or to the SavedScan model.
+//  must persist and be backed up). Future files (thumbnails, other formats)
+//  drop into the same per-scan folder without structural change.
 //
-//  Metadata only for now — see the MVP notes: exporting ARMeshAnchor geometry to
-//  a standard format is non-trivial (raw Metal buffers → MDLAsset → USDZ, off
-//  the main thread), so it is deliberately deferred while the layout stays ready.
+//  Write order is deliberate: the mesh file is moved into place FIRST and
+//  metadata.json is written LAST as the commit record. A scan's metadata can
+//  therefore never claim a mesh that is not already on disk.
 //
 
 import Foundation
@@ -22,10 +22,22 @@ import Foundation
 struct ScanStorageService {
     private let fileManager = FileManager.default
 
-    /// Persists a scan's metadata. Throws on disk failure so callers can react.
-    func save(_ scan: SavedScan) throws {
+    /// Persists a scan. If `meshFileURL` is provided, the exported mesh file is
+    /// moved into the scan's folder (named `scan.meshFileName`) before the
+    /// metadata is written; any failure moving the mesh throws before metadata
+    /// exists, so metadata never reports a mesh that isn't there.
+    func save(_ scan: SavedScan, meshFileURL: URL? = nil) throws {
         let folder = folderURL(for: scan.id)
         try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        if let meshFileURL, let meshFileName = scan.meshFileName {
+            let destination = folder.appendingPathComponent(meshFileName)
+            if fileManager.fileExists(atPath: destination.path) {
+                try fileManager.removeItem(at: destination)
+            }
+            try fileManager.moveItem(at: meshFileURL, to: destination)
+        }
+
         let data = try encoder.encode(scan)
         try data.write(to: folder.appendingPathComponent("metadata.json"), options: .atomic)
     }
@@ -47,6 +59,12 @@ struct ScanStorageService {
         }
 
         return scans.sorted { $0.createdAt > $1.createdAt }
+    }
+
+    /// Where a scan's mesh file lives on disk, or nil if the scan has no mesh.
+    func meshFileURL(for scan: SavedScan) -> URL? {
+        guard let meshFileName = scan.meshFileName else { return nil }
+        return folderURL(for: scan.id).appendingPathComponent(meshFileName)
     }
 
     // MARK: - Paths & coding
