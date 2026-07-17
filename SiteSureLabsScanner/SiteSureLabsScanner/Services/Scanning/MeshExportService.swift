@@ -2,25 +2,22 @@
 //  MeshExportService.swift
 //  SiteSureLabsScanner
 //
-//  Owns ALL mesh geometry extraction and export logic. Nothing else in the app
-//  reads ARMeshAnchor geometry.
+//  Owns ARMeshAnchor geometry extraction, unified-mesh assembly, and OBJ
+//  writing. Cleanup algorithms live in MeshRefinementService; this service
+//  orchestrates the pipeline and does the file I/O.
 //
-//  The export runs in two stages, which is what makes it safe under this
-//  project's MainActor-by-default isolation:
+//  Two stages, safe under the project's MainActor-by-default isolation:
 //
-//    1. `snapshots(from:)` — called on the main actor while the (paused)
-//       session's anchors are stable. Copies each anchor's Metal buffers into
-//       plain Sendable value types (`MeshAnchorSnapshot`). This is a fast,
-//       memcpy-scale operation. ARKit types never cross an isolation boundary.
+//    1. `snapshots(from:)` — main actor, while the paused session's anchors are
+//       stable. Copies each anchor's Metal buffers into Sendable value types.
+//       ARKit types never cross an isolation boundary.
 //
-//    2. `exportOBJ(_:)` — `nonisolated`, intended to run OFF the main actor
-//       (via Task.detached). Bakes each anchor's world transform into its
-//       geometry, merges everything into one unified mesh, and streams a
-//       Wavefront OBJ file to a temporary location.
+//    2. `exportOBJ(_:)` — nonisolated, run OFF the main actor (Task.detached).
+//       Assembles one world-space mesh → refines it (weld/degenerate/island/
+//       normals) → streams a Wavefront OBJ to a temporary file.
 //
-//  OBJ was chosen over PLY: it is equally standard, trivially writable as
-//  text, and opens directly in Blender/MeshLab/CloudCompare. PLY offers no
-//  reliability or simplicity advantage for a plain triangle mesh.
+//  OBJ is used because it is standard, trivially writable as text, and opens
+//  directly in Blender/MeshLab/CloudCompare.
 //
 
 import ARKit
@@ -28,6 +25,7 @@ import ARKit
 /// A Sendable, ARKit-free copy of one ARMeshAnchor's geometry.
 /// Vertices/normals are packed [x, y, z, x, y, z, …] in anchor-local space.
 nonisolated struct MeshAnchorSnapshot: Sendable {
+    let id: UUID
     let vertices: [Float]
     let normals: [Float]
     let indices: [UInt32]
@@ -41,12 +39,20 @@ nonisolated struct MeshAnchorSnapshot: Sendable {
 /// ScanStorageService moves it into the scan's folder when the scan is saved.
 nonisolated struct MeshExportResult: Sendable {
     let temporaryFileURL: URL
+    /// Refined (final) counts written to the file.
     let vertexCount: Int
     let triangleCount: Int
+    /// Raw counts before refinement (assembled, pre-cleanup).
+    let rawVertexCount: Int
+    let rawTriangleCount: Int
     let fileSizeBytes: Int64
     let duration: TimeInterval
-    /// World-space extents (width × height × depth, meters). Validation only.
+    /// World-space extents (meters) of the refined mesh. Validation only.
     let boundingBoxSize: SIMD3<Float>
+    /// World-space extents of the raw mesh — must match `boundingBoxSize` within
+    /// epsilon (proves refinement did not change scale).
+    let rawBoundingBoxSize: SIMD3<Float>
+    let refinementStats: MeshRefinementStats
 }
 
 nonisolated enum MeshExportError: Error {
@@ -81,6 +87,7 @@ nonisolated struct MeshExportService {
         }
 
         return MeshAnchorSnapshot(
+            id: anchor.identifier,
             vertices: copyFloat3Components(of: vertexSource),
             normals: copyFloat3Components(of: normalSource),
             indices: copyTriangleIndices(of: faces),
@@ -119,49 +126,58 @@ nonisolated struct MeshExportService {
         return indices
     }
 
-    // MARK: - Stage 2: export (heavy, run off the main actor)
+    // MARK: - Stage 2: assemble → refine → write (heavy, run off the main actor)
 
-    /// Merges all snapshots into one unified world-space mesh and streams it to
-    /// a temporary OBJ file. Call from a background task — this does float math
-    /// over every vertex and formats ~1M lines of text.
     func exportOBJ(_ snapshots: [MeshAnchorSnapshot]) throws -> MeshExportResult {
         let startedAt = Date()
 
-        let totalVertices = snapshots.reduce(0) { $0 + $1.vertexCount }
-        let totalTriangles = snapshots.reduce(0) { $0 + $1.triangleCount }
-        guard totalVertices > 0, totalTriangles > 0 else {
+        let rawMesh = assemble(snapshots)
+        guard rawMesh.vertexCount > 0, rawMesh.triangleCount > 0 else {
+            throw MeshExportError.noGeometry
+        }
+        let rawBounds = rawMesh.boundingBoxSize
+
+        let refinement = MeshRefinementService().refine(rawMesh, options: .default)
+        let mesh = refinement.mesh
+        guard mesh.vertexCount > 0, mesh.triangleCount > 0 else {
             throw MeshExportError.noGeometry
         }
 
-        let fileManager = FileManager.default
-        let fileURL = fileManager.temporaryDirectory
-            .appendingPathComponent("mesh-export-\(UUID().uuidString).obj")
-        fileManager.createFile(atPath: fileURL.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: fileURL)
-        defer { try? handle.close() }
+        let fileURL = try writeOBJ(mesh)
+        let attributes = try FileManager.default.attributesOfItem(atPath: fileURL.path)
+        let fileSize = (attributes[.size] as? Int64) ?? 0
 
-        let header = """
-        # SiteSureLabs Scanner — LiDAR room scan
-        # Units: meters · Coordinate system: right-handed, +Y up (ARKit world space)
-        # Vertices: \(totalVertices) · Triangles: \(totalTriangles)
+        return MeshExportResult(
+            temporaryFileURL: fileURL,
+            vertexCount: mesh.vertexCount,
+            triangleCount: mesh.triangleCount,
+            rawVertexCount: rawMesh.vertexCount,
+            rawTriangleCount: rawMesh.triangleCount,
+            fileSizeBytes: fileSize,
+            duration: Date().timeIntervalSince(startedAt),
+            boundingBoxSize: mesh.boundingBoxSize,
+            rawBoundingBoxSize: rawBounds,
+            refinementStats: refinement.stats
+        )
+    }
 
-        """
-        try handle.write(contentsOf: Data(header.utf8))
+    /// Transforms every anchor's geometry into one unified world-space mesh.
+    /// Anchors are sorted by identifier first so vertex ordering — and therefore
+    /// the whole refinement — is deterministic regardless of ARKit's anchor order.
+    func assemble(_ snapshots: [MeshAnchorSnapshot]) -> IndexedMesh {
+        let sorted = snapshots.sorted { $0.id.uuidString < $1.id.uuidString }
 
-        var boundsMin = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
-        var boundsMax = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
-        var vertexOffset = 0
+        var positions = [SIMD3<Float>]()
+        var normals = [SIMD3<Float>]()
+        var indices = [UInt32]()
+        positions.reserveCapacity(sorted.reduce(0) { $0 + $1.vertexCount })
+        indices.reserveCapacity(sorted.reduce(0) { $0 + $1.indices.count })
 
-        // One chunk per anchor: v lines, vn lines, then f lines with indices
-        // shifted by the global vertex offset (OBJ ordinals are 1-based and
-        // global across the file, so interleaved v/vn/f blocks are valid).
-        for snapshot in snapshots {
-            var chunk = String()
-            chunk.reserveCapacity(snapshot.vertexCount * 60 + snapshot.triangleCount * 36)
-
+        var vertexOffset: UInt32 = 0
+        for snapshot in sorted {
             let m = snapshot.transform
-            // Mesh-anchor transforms are rigid (rotation + translation, no
-            // scale), so the rotation block is the correct normal matrix.
+            // Rigid transform (rotation + translation, no scale) → the rotation
+            // block is the correct normal matrix.
             let rotation = simd_float3x3(
                 SIMD3(m.columns.0.x, m.columns.0.y, m.columns.0.z),
                 SIMD3(m.columns.1.x, m.columns.1.y, m.columns.1.z),
@@ -176,46 +192,90 @@ nonisolated struct MeshExportService {
                     1
                 )
                 let world = m * local
-                boundsMin = simd_min(boundsMin, SIMD3(world.x, world.y, world.z))
-                boundsMax = simd_max(boundsMax, SIMD3(world.x, world.y, world.z))
-                chunk += String(format: "v %.4f %.4f %.4f\n", world.x, world.y, world.z)
-            }
+                positions.append(SIMD3(world.x, world.y, world.z))
 
-            for i in 0..<snapshot.vertexCount {
-                let local = SIMD3<Float>(
+                let localNormal = SIMD3<Float>(
                     snapshot.normals[i * 3],
                     snapshot.normals[i * 3 + 1],
                     snapshot.normals[i * 3 + 2]
                 )
-                let world = simd_normalize(rotation * local)
-                chunk += String(format: "vn %.3f %.3f %.3f\n", world.x, world.y, world.z)
+                normals.append(simd_normalize(rotation * localNormal))
             }
 
-            for i in 0..<snapshot.triangleCount {
-                // +1: OBJ indices are 1-based. Normals are per-vertex, so the
-                // normal ordinal always equals the vertex ordinal (v//vn).
-                let a = Int(snapshot.indices[i * 3]) + vertexOffset + 1
-                let b = Int(snapshot.indices[i * 3 + 1]) + vertexOffset + 1
-                let c = Int(snapshot.indices[i * 3 + 2]) + vertexOffset + 1
-                chunk += "f \(a)//\(a) \(b)//\(b) \(c)//\(c)\n"
+            for index in snapshot.indices {
+                indices.append(index + vertexOffset)
             }
+            vertexOffset += UInt32(snapshot.vertexCount)
+        }
 
-            vertexOffset += snapshot.vertexCount
+        return IndexedMesh(positions: positions, normals: normals, indices: indices)
+    }
+
+    /// Streams a unified mesh to a temporary OBJ file: all `v`, then all `vn`,
+    /// then all `f` (global 1-based ordinals). Written in bounded chunks so the
+    /// full text never sits in memory at once.
+    private func writeOBJ(_ mesh: IndexedMesh) throws -> URL {
+        let fileManager = FileManager.default
+        let fileURL = fileManager.temporaryDirectory
+            .appendingPathComponent("mesh-export-\(UUID().uuidString).obj")
+        fileManager.createFile(atPath: fileURL.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: fileURL)
+        defer { try? handle.close() }
+
+        let header = """
+        # SiteSureLabs Scanner — LiDAR room scan (refined)
+        # Units: meters · Coordinate system: right-handed, +Y up (ARKit world space)
+        # Vertices: \(mesh.vertexCount) · Triangles: \(mesh.triangleCount)
+
+        """
+        try handle.write(contentsOf: Data(header.utf8))
+
+        let vertexChunk = 10_000
+
+        var v = 0
+        while v < mesh.positions.count {
+            let upper = min(v + vertexChunk, mesh.positions.count)
+            var chunk = String()
+            chunk.reserveCapacity((upper - v) * 28)
+            for i in v..<upper {
+                let p = mesh.positions[i]
+                chunk += String(format: "v %.4f %.4f %.4f\n", p.x, p.y, p.z)
+            }
             try handle.write(contentsOf: Data(chunk.utf8))
+            v = upper
+        }
+
+        var n = 0
+        while n < mesh.normals.count {
+            let upper = min(n + vertexChunk, mesh.normals.count)
+            var chunk = String()
+            chunk.reserveCapacity((upper - n) * 24)
+            for i in n..<upper {
+                let nm = mesh.normals[i]
+                chunk += String(format: "vn %.3f %.3f %.3f\n", nm.x, nm.y, nm.z)
+            }
+            try handle.write(contentsOf: Data(chunk.utf8))
+            n = upper
+        }
+
+        var t = 0
+        while t < mesh.indices.count {
+            let upper = min(t + vertexChunk * 3, mesh.indices.count)
+            var chunk = String()
+            chunk.reserveCapacity((upper - t) / 3 * 30)
+            var j = t
+            while j < upper {
+                let a = mesh.indices[j] + 1
+                let b = mesh.indices[j + 1] + 1
+                let c = mesh.indices[j + 2] + 1
+                chunk += "f \(a)//\(a) \(b)//\(b) \(c)//\(c)\n"
+                j += 3
+            }
+            try handle.write(contentsOf: Data(chunk.utf8))
+            t = upper
         }
 
         try handle.close()
-
-        let attributes = try fileManager.attributesOfItem(atPath: fileURL.path)
-        let fileSize = (attributes[.size] as? Int64) ?? 0
-
-        return MeshExportResult(
-            temporaryFileURL: fileURL,
-            vertexCount: totalVertices,
-            triangleCount: totalTriangles,
-            fileSizeBytes: fileSize,
-            duration: Date().timeIntervalSince(startedAt),
-            boundingBoxSize: simd_max(boundsMax - boundsMin, SIMD3<Float>(repeating: 0))
-        )
+        return fileURL
     }
 }

@@ -169,7 +169,9 @@ struct ScanningView: View {
             meshFileName: result != nil ? "mesh.obj" : nil,
             meshVertexCount: result?.vertexCount,
             meshTriangleCount: result?.triangleCount,
-            meshExportedAt: result != nil ? Date() : nil
+            meshExportedAt: result != nil ? Date() : nil,
+            meshRawVertexCount: result?.rawVertexCount,
+            meshRawTriangleCount: result?.rawTriangleCount
         )
     }
 
@@ -177,17 +179,34 @@ struct ScanningView: View {
         let location = ScanStorageService().meshFileURL(for: scan)?.path ?? "—"
         let size = ByteCountFormatter.string(fromByteCount: result.fileSizeBytes, countStyle: .file)
         let box = result.boundingBoxSize
+        let rawBox = result.rawBoundingBoxSize
+        let stats = result.refinementStats
+        let vertexReduction = percentReduction(from: result.rawVertexCount, to: result.vertexCount)
+        let triangleReduction = percentReduction(from: result.rawTriangleCount, to: result.triangleCount)
         print("""
         ───── Mesh Export ─────
         Mesh Anchors: \(anchorCount)
-        Vertices: \(result.vertexCount.formatted())
-        Triangles: \(result.triangleCount.formatted())
-        Bounding Box: \(String(format: "%.2f × %.2f × %.2f m", box.x, box.y, box.z))
+        Vertices: \(result.rawVertexCount.formatted()) → \(result.vertexCount.formatted()) (−\(vertexReduction))
+        Triangles: \(result.rawTriangleCount.formatted()) → \(result.triangleCount.formatted()) (−\(triangleReduction))
+        Components: \(stats.componentsFound) found, \(stats.componentsKept) kept
+        Refine: weld \(ms(stats.weldMilliseconds)) · degenerate \(ms(stats.degenerateMilliseconds)) · island \(ms(stats.islandMilliseconds)) · normals \(ms(stats.normalsMilliseconds))
+        Bounding Box: \(boxText(box)) (raw \(boxText(rawBox)))
         OBJ Size: \(size)
         Export Time: \(String(format: "%.2f s", result.duration))
         Save Location: \(location)
         ───────────────────────
         """)
+    }
+
+    private func percentReduction(from raw: Int, to refined: Int) -> String {
+        guard raw > 0 else { return "0%" }
+        return String(format: "%.1f%%", Double(raw - refined) / Double(raw) * 100)
+    }
+
+    private func ms(_ value: Double) -> String { String(format: "%.0fms", value) }
+
+    private func boxText(_ box: SIMD3<Float>) -> String {
+        String(format: "%.2f × %.2f × %.2f m", box.x, box.y, box.z)
     }
 
     // MARK: - Status overlay

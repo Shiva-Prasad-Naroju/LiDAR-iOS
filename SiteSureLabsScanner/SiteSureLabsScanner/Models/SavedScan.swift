@@ -34,6 +34,11 @@ struct SavedScan: Identifiable, Codable, Hashable {
     let meshTriangleCount: Int?
     let meshExportedAt: Date?
 
+    // Raw (pre-refinement) counts, for showing the cleanup reduction. Optional
+    // so scans saved before mesh refinement decode unchanged.
+    let meshRawVertexCount: Int?
+    let meshRawTriangleCount: Int?
+
     /// Derived rather than stored so it can never contradict the filename.
     var hasMesh: Bool { meshFileName != nil }
 
@@ -52,7 +57,9 @@ struct SavedScan: Identifiable, Codable, Hashable {
         meshFileName: String? = nil,
         meshVertexCount: Int? = nil,
         meshTriangleCount: Int? = nil,
-        meshExportedAt: Date? = nil
+        meshExportedAt: Date? = nil,
+        meshRawVertexCount: Int? = nil,
+        meshRawTriangleCount: Int? = nil
     ) {
         self.id = id
         self.project = project
@@ -69,5 +76,7 @@ struct SavedScan: Identifiable, Codable, Hashable {
         self.meshVertexCount = meshVertexCount
         self.meshTriangleCount = meshTriangleCount
         self.meshExportedAt = meshExportedAt
+        self.meshRawVertexCount = meshRawVertexCount
+        self.meshRawTriangleCount = meshRawTriangleCount
     }
 }
