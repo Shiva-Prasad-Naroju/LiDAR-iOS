@@ -27,6 +27,12 @@ struct ScanRow: View {
                     Text(scan.createdAt.formatted(date: .abbreviated, time: .shortened))
                     Text("·")
                     Text("\(scan.meshAnchorCount) anchors")
+                    if scan.hasMesh {
+                        Text("·")
+                        Text("Mesh")
+                            .fontWeight(.semibold)
+                            .foregroundStyle(.tint)
+                    }
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)

@@ -21,6 +21,8 @@ struct ScanningView: View {
     let floor: String
     let room: String
 
+    @Environment(\.endScanWorkflow) private var endScanWorkflow
+
     @State private var sessionService = ARSessionService()
     @State private var startedAt = Date()
     @State private var isExporting = false
@@ -47,7 +49,7 @@ struct ScanningView: View {
             .navigationBarTitleDisplayMode(.inline)
             .onDisappear { sessionService.stop() }
             .navigationDestination(item: $finishedScan) { scan in
-                ScanSummaryView(scan: scan)
+                ScanSummaryView(scan: scan, onGoHome: endScanWorkflow)
             }
     }
 

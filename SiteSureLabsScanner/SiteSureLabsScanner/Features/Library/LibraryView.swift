@@ -32,12 +32,21 @@ struct LibraryView: View {
                             ScanRow(scan: scan)
                         }
                     }
+                    .onDelete(perform: deleteScans)
                 }
             }
         }
         .navigationTitle("Scan Library")
         .navigationBarTitleDisplayMode(.large)
         .onAppear { scans = ScanStorageService().loadAll() }
+    }
+
+    private func deleteScans(at offsets: IndexSet) {
+        let storage = ScanStorageService()
+        for index in offsets {
+            try? storage.delete(scans[index])
+        }
+        scans.remove(atOffsets: offsets)
     }
 }
 

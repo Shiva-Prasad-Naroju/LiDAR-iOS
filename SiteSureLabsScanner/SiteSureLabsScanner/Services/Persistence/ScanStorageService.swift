@@ -67,6 +67,13 @@ struct ScanStorageService {
         return folderURL(for: scan.id).appendingPathComponent(meshFileName)
     }
 
+    /// Removes a scan's entire folder (metadata + mesh file, if any).
+    func delete(_ scan: SavedScan) throws {
+        let folder = folderURL(for: scan.id)
+        guard fileManager.fileExists(atPath: folder.path) else { return }
+        try fileManager.removeItem(at: folder)
+    }
+
     // MARK: - Paths & coding
 
     private var scansDirectory: URL {

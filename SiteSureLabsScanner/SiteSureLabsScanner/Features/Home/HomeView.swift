@@ -11,6 +11,7 @@ import SwiftUI
 
 struct HomeView: View {
     @State private var startScan = false
+    @State private var navigationStackID = UUID()
     @State private var scans: [SavedScan] = []
 
     private let maxRecent = 3
@@ -44,14 +45,23 @@ struct HomeView: View {
             }
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
+            .environment(\.endScanWorkflow) {
+                startScan = false
+                navigationStackID = UUID()
+                reloadScans()
+            }
             .navigationDestination(isPresented: $startScan) {
                 SiteSelectionView()
             }
             .navigationDestination(for: SavedScan.self) { scan in
                 ScanSummaryView(scan: scan)
             }
-            .onAppear { scans = ScanStorageService().loadAll() }
+            .onAppear { reloadScans() }
+            .onChange(of: startScan) { _, isActive in
+                if !isActive { reloadScans() }
+            }
         }
+        .id(navigationStackID)
     }
 
     private var recentScansSection: some View {
@@ -76,6 +86,13 @@ struct HomeView: View {
                             )
                     }
                     .buttonStyle(.plain)
+                    .contextMenu {
+                        Button(role: .destructive) {
+                            deleteScan(scan)
+                        } label: {
+                            Label("Delete Scan", systemImage: "trash")
+                        }
+                    }
                 }
 
                 NavigationLink {
@@ -97,6 +114,15 @@ struct HomeView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func deleteScan(_ scan: SavedScan) {
+        try? ScanStorageService().delete(scan)
+        reloadScans()
+    }
+
+    private func reloadScans() {
+        scans = ScanStorageService().loadAll()
     }
 }
 
