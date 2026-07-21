@@ -80,16 +80,12 @@ struct SiteSelectionView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 24) {
+            VStack(spacing: 16) {
                 InfoCard(title: "Scan Location") {
                     locationSelectionGrid
                 }
 
-                PrimaryActionButton(
-                    title: "Continue",
-                    subtitle: "Confirm location and check device status",
-                    systemImage: "arrow.right.circle"
-                ) {
+                SiteSelectionContinueButton {
                     showReadyToScan = true
                 }
                 .disabled(!hasCompleteLocation)

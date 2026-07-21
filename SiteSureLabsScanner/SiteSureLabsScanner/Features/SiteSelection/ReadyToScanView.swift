@@ -19,6 +19,8 @@ struct ReadyToScanView: View {
     let floor: String
     let room: String
 
+    @Environment(\.endScanWorkflow) private var endScanWorkflow
+
     // Detected once when the screen is created — cheap, read-only queries; no
     // permission prompt and no ARSession. No ViewModel or DI: the view owns
     // its state directly.
@@ -82,6 +84,17 @@ struct ReadyToScanView: View {
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
         .navigationTitle("Ready to Scan")
         .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    endScanWorkflow?()
+                } label: {
+                    Image(systemName: "house")
+                        .fontWeight(.medium)
+                }
+                .accessibilityLabel("Go to Home")
+            }
+        }
         .navigationDestination(isPresented: $isScanning) {
             ScanningView(project: project, tower: tower, floor: floor, room: room)
         }
